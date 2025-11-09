@@ -251,7 +251,6 @@ def main():
     app = AutoClickerApp(root)
 
     last_click_time = None
-    next_check = time.perf_counter() + 1  # Check every second
 
     log_with_timestamp("Entering main loop")
     
@@ -262,34 +261,51 @@ def main():
         ctypes.windll.user32.mouse_event(4, 0, 0, 0, 0)  # Mouse up
 
     def clicker_loop():
-        nonlocal last_click_time, next_check
+        nonlocal last_click_time
+        last_click_second = -1  # Track last click to prevent duplicates
+
         while app.running:
-            current = time.perf_counter()
-            if current >= next_check:
-                try:
-                    time_parts = get_current_time()
-                    
-                    if time_parts:
-                        h, m, s, ms = time_parts
-                        ms = int(time_parts[3]) // 1000  # Convert microseconds to milliseconds
-                        
-                        # Check if the minutes contain '7'
-                        if app.TARGET_MINUTES in m and app.clicking_enabled:
-                            # Check if seconds are 0, 15, 30, or 45
-                            if int(s) % app.CLICK_INTERVAL == 0 or ms <= 50:
-                                click()  # Perform click
-                                click_time = f"{h}:{m}:{s}:{ms}"
+            try:
+                # Get current time with high precision
+                now = datetime.now()
+                current_second = now.second
+                current_ms = now.microsecond // 1000
+
+                # Check if clicking should occur
+                if app.clicking_enabled and app.TARGET_MINUTES in now.strftime('%M'):
+                    # Check if we're at a click interval boundary
+                    if current_second % app.CLICK_INTERVAL == 0:
+                        # Only click once per interval (prevent duplicate clicks)
+                        if last_click_second != current_second:
+                            # Precise timing: click when milliseconds are close to 0
+                            if current_ms <= 20:  # 20ms window for precision
+                                click()
+                                click_time = now.strftime('%H:%M:%S') + f":{current_ms:03d}"
                                 log_with_timestamp(f"Clicked at {click_time}")
                                 app.update_last_click(click_time)
+                                last_click_second = current_second
 
-                except Exception as e:
-                    if app.running:
-                        log_with_timestamp(f"Error in clicker loop: {e}")
-                    break
+                # Smart sleep strategy for CPU efficiency
+                # Calculate time until next potential click
+                seconds_until_next = app.CLICK_INTERVAL - (current_second % app.CLICK_INTERVAL)
 
-                next_check = current + 1  # Check every second
-                
-            time.sleep(0.0001)  # Sleep briefly to reduce CPU usage
+                if seconds_until_next > 1:
+                    # If next click is far away, sleep most of the time
+                    # Wake up 200ms before to ensure precision
+                    sleep_time = seconds_until_next - 0.2
+                    if sleep_time > 0:
+                        time.sleep(sleep_time)
+                elif seconds_until_next < 0.1:
+                    # Very close to click boundary - poll every 1ms for precision
+                    time.sleep(0.001)
+                else:
+                    # Moderately close - poll every 10ms
+                    time.sleep(0.01)
+
+            except Exception as e:
+                if app.running:
+                    log_with_timestamp(f"Error in clicker loop: {e}")
+                break
 
     clicker_thread = threading.Thread(target=clicker_loop, daemon=True)
     clicker_thread.start()
